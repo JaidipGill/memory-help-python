@@ -78,6 +78,12 @@ writeLines(c(
 profvis(source("profvis_demo.R", local = TRUE, keep.source = TRUE))
 ```
 
+::: callout-tip
+**Python**
+
+`py-spy` is the Python package that can be used for producing flame graphs, but it isn't available in the [Python V2 docker image](https://github.com/opensafely-core/python-docker/blob/main/v2/packages.md). However, the native `cProfile` package can be used to produce a table of runtime descriptions (see the [docs](https://docs.python.org/3/library/profile.html)).
+:::
+
 **Which of two approaches is faster?** [`{bench}`](https://bench.r-lib.org/) times competing implementations *and*, crucially, checks that they all return identical results — so you can't accidentally declare a "faster" version that's actually computing the wrong thing. (This is the key advantage over the older `{microbenchmark}`.)
 
 ```{r}
@@ -92,13 +98,53 @@ bench::mark(
 )
 ```
 
+::: callout-tip
+**Python**
+
+The native `timeit` package ([docs](https://docs.python.org/3/library/timeit.html)) is the equivalent to R's `bench`, though it doesn't guarantee that the results are the same. Instead, the results should be manually compared using `pytest` or through manual inspection.
+:::
+
 **Where is the memory going?** `Rprof(memory.profiling = TRUE)` (base R, always available) records memory allocation alongside timing, and [`{profmem}`](https://cran.r-project.org/package=profmem) reports total allocations for a block of code — useful for catching hidden copies (see [Copy-on-modify](#copy-on-modify-and-growing-objects) below).
 
 ::: callout-note
 `{profvis}` and `{bench}` are included in the **R image v3** but not v2. If you're on v2 (or any image without them), the base-R fallbacks are `system.time()` for crude timing and `Rprof()` / `summaryRprof()` for sampling profiles — less pretty, but always there.
 :::
 
-## Stay classy
+::: callout-tip
+**Python**
+
+`psutils` enables object memory inspection and is included in the v2 image. It is superior to the native `tracemalloc` since `psutils` inspects memory held outside Python process (e.g. C++ via `numpy`), unlike `tracemalloc` .
+:::
+
+## Dataset Definition Tricks
+
+OpenSAFELY offers multiple ways to make your dataset definition run more efficiently:
+
+-   Use `configure_dummy_data(population_size = n)` to limit the size of your dummy dataset. This won't affect runs on real data, but can make local iteration faster.
+
+-   When repeatedly sampling data over time (e.g. yearly counts), think about using the [measures](https://docs.opensafely.org/ehrql/explanation/measures/) framework rather than a traditional dataset definition. Be careful when stratifying your measures definition using `group_by` however, as [row counts can grow exponentially](https://docs.opensafely.org/ehrql/explanation/measures/#grouping-by-multiple-features).
+
+-   Refactor queries to so that shared sub-queries are only calculated once. For example, the following code counts patients with a comorbidity and either disease A or B. Since the comorbidity query is shared, we can save runtime by factoring the the comorbidity query out. This may seem obvious, but the importance is emphasized here because these queries can take a long time to run across millions of patients.
+
+```{python}
+disease_A_count = (clinical_events.snomedct_code.is_in(codelist_comorbidity).exists_for_patient() &
+    clinical_events.snomedct_code.is_in(codelist_disease_A).exists_for_patient())).count_for_patient()
+                          
+disease_B_count = (clinical_events.snomedct_code.is_in(codelist_comorbidity).exists_for_patient() &
+    clinical_events.snomedct_code.is_in(codelist_disease_B).exists_for_patient())).count_for_patient()
+
+# More efficient:
+
+has_comorbidity = clinical_events.snomedct_code.is_in(codelist_comorbidity).exists_for_patient()
+
+disease_A_count = (has_comorbidity &
+    clinical_events.snomedct_code.is_in(codelist_disease_A).exists_for_patient())).count_for_patient()
+                          
+disease_B_count = (has_comorbidity &
+    clinical_events.snomedct_code.is_in(codelist_disease_B).exists_for_patient())).count_for_patient()
+```
+
+## Stay classy {#stay-classy}
 
 A vector in R belongs to a *class*. The class determines what set of values are valid for the vector. Classes can be simple, like a `integer` or `character`, or more complicated like `datetime` or (there is *a lot* more to classes in R, as they apply to any object, not just vectors. But i'm not covering that here).
 
@@ -259,7 +305,7 @@ If you can't vectorise some loop-like operation, that doesn't mean there aren't 
 
 If you use a for-loop when you could instead use the `lapply()`-family or `purrr::map()`-family functions, then you should use the latter. These aren't vectorised, in the sense that they're not doing vector operations in some lower-level language. They're still repeatedly calling a function on each element in the list. However, they still provide some advantages as they automatically handle memory allocation efficiently (as they know the size of the list to be returned) and don't leave behind temporary variables in your environment. You can do this with for-loops too, but you have to think about it more.
 
-## More threading, less dreading
+## More threading, less dreading {#more-threading-less-dreading}
 
 AKA: more splitting, less quitting. AKA: **parallelisation**!
 
