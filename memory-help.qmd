@@ -209,6 +209,53 @@ Some tips:
 
 -   For heavy *purely numeric* work — lots of repeated row/column indexing, or feeding data into matrix algebra — consider holding it in a plain `matrix` rather than a `data.frame`/`tibble`. A data frame carries per-column overhead and its `[` indexing is comparatively slow; a matrix is one contiguous block. (This only applies when every column shares a single type, of course.)
 
+::: callout-tip
+**Python**
+
+**Measuring Object Sizes**
+
+The `sys.getsizeof()` function ([docs](https://docs.python.org/3/library/sys.html#sys.getsizeof)) measures the memory used by an object, but NOT the objects it references. Therefore, be sure to measure the object of interest rather than its pointer. In pandas, `df.memory_usage(deep=True)` ([docs](https://pandas.pydata.org/docs/reference/api/pandas.DataFrame.memory_usage.html)) can be used to avoid this issue as the `deep = True` argument enables referenced object sizes to be included in. For example:
+
+``` python
+names = ["Alice", "Bob", "Charlie"] * 1000
+
+# Size of the list itself, excluding the strings it references
+sys.getsizeof(names)
+
+# Put the same data in a DataFrame
+df = pd.DataFrame({"name": names})
+
+# Includes the referenced string data
+df.memory_usage(index=False, deep=True)
+```
+
+**Data type sizes in Python**
+
+In python, the order of data type size is similar to R:
+
+Boolean \< Categorical \< String
+
+And for numbers...
+
+Integer \< Float (double)
+
+Numpy additionally restricts type *sizes* for more efficient memory sizes. Pandas inherits Numpy types for the same reason ([docs](https://pandas.pydata.org/docs/reference/arrays.html)). This means the size of types such as integers can be restricted to use less memory. This can be exploited for large memory reductions when representing many small integers with a known range (e.g. `int8` for age):
+
+| dtype        | Bytes    | Range                       |
+|--------------|----------|-----------------------------|
+| `int8`       | 1        | −128 to 127                 |
+| `int16`      | 2        | −32,768 to 32,767           |
+| `int32`      | 4        | about −2.1bn to 2.1bn       |
+| `int64`      | 8        | about −9.2×10¹⁸ to 9.2×10¹⁸ |
+| Python `int` | variable | effectively arbitrary       |
+
+Pandas also has a special, nullable data types, useful when your columns also contain nulls (e.g. `Int()` is nullable rather than `int()`).
+
+**CAUTION - OVERFLOW ERRORS**
+
+When using smaller data types, ensure that the range of values is smaller than the range of the data type. Overflow errors can be silent (not trigger a program exit) leading to unintended data manipulation. In my own experience, I represented `practice_pseudo_id`s using `Int16` , not realizing that these Ids can exceed 32k. The out-of-range Ids were transformed by pandas to a smaller value, leading to duplicates Ids!
+:::
+
 ## Trim the fat
 
 R global environments, and the objects within, will often be carrying more baggage than is needed. If you're running into memory issues, get rid of any large objects in memory that you don't need. Or better, avoid creating them in the first place.
@@ -298,6 +345,35 @@ untracemem(x)
 ```
 
 This is also the deep reason [`{data.table}`](#datatable) is so memory-light: its `:=` operator modifies a table **in place**, *without* copying. Where a dplyr `mutate()` conceptually produces a whole new data frame, `dt[, newcol := ...]` edits the existing one. On a multi-gigabyte table, that difference can be the difference between an action that runs and one that falls over. More on data.table below.
+
+::: callout-tip
+**Python**
+
+Python differs from R in that it does not generally use copy-on-modify semantics. Assignment does not copy an object; it creates another reference to the same object. Mutable objects, such as lists and dictionaries, can therefore be modified in place, with the modification visible through all references to that object.
+
+``` python
+x = [1, 2, 3] 
+y = x    # y is a copy of x
+y[0] = 100    
+print(x) # [100, 2, 3] - Modifying y does NOT create a copy.
+```
+
+However, not all operations modify objects in place. Immutable objects necessarily require new objects to be created, and some operations on mutable objects also return new objects. Repeatedly constructing progressively larger objects can therefore produce the same quadratic allocation problem encountered in R.
+
+For example, lists are mutable but can undergo mutable (efficient) or immutable (inefficient) operations:
+
+``` python
+x = []
+
+for i in range(n):
+    x = x + [i]       # Copy created -> Quadratic expansion
+    x.append(i)       # In-place operation -> No quadratic expansion
+```
+
+Pandas adds another wrinkle: Pandas v3 uses Copy-on-Write (equivalent to Copy-on-Modify in R), meaning the issues described in R *do* occur in Pandas. Pandas v2.1.3 (which is the version in the OS image), some operations created copies whereas others didn't. Regardless of Copy-on-Write, repeatedly growing a DataFrame using operations such as `pd.concat()` inside a loop should be avoided. Collect the pieces in a Python list and concatenate them once at the end.
+
+For more information about on Python variable assignment, see [this blog](https://nedbatchelder.com/text/names); on Pandas v3 Copy-on-Write, see the [docs](https://pandas.pydata.org/docs/user_guide/copy_on_write.html).
+:::
 
 ## Loops
 
